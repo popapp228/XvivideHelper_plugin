@@ -2,7 +2,7 @@
 
 Плагин для **BetterDiscord**, который добавляет удобную панель комнат с фильтрами, поиском и телепортом.
 
-![version](https://img.shields.io/badge/version-2.2-blue)
+[![version](https://img.shields.io/badge/version-2.2-blue)](https://github.com/popapp228/XvivideHelper_plugin/releases/tag/v2.2)
 ![author](https://img.shields.io/badge/author-popapp228-purple)
 [![platform](https://img.shields.io/badge/platform-BetterDiscord-5865f2)](https://betterdiscord.app/)
 
