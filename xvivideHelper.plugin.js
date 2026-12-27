@@ -1,8 +1,8 @@
 /**
  * @name xvivide helper
  * @author popapp228
- * @version 30.6.0
- * @description Панель комнат. Прозрачный фон, ресайз. Всегда открыта. Поиск по нику.
+ * @version 2.2
+ * @description Панель комнат. Прозрачный фон, ресайз. Всегда открыта. Поиск по нику. Проверка обновлений. Вкладка друзей.
  */
 
 module.exports = class xvivideHelper {
@@ -55,6 +55,8 @@ module.exports = class xvivideHelper {
             panelWidth: 520,
             panelHeight: 640,
             soundOnJoin: false,
+            checkUpdates: true,
+            skipUpdatePrompt: "",
         };
 
         this._config = this._loadConfig();
@@ -69,6 +71,12 @@ module.exports = class xvivideHelper {
         this._observer = null;
         this._onSwitch = null;
         this._refreshTimer = null;
+        this._updateCheckTimer = null;
+        this._lastUpdateCheck = 0;
+        this._updateNotified = false;
+        this._latestVersion = null;
+        this._latestReleaseUrl = null;
+        this._updateBtn = null;
 
         this._rooms = [];
         this._searchQuery = "";
@@ -282,7 +290,7 @@ module.exports = class xvivideHelper {
         header.style.cssText = "padding:11px 15px;background:" + theme.headerGrad + ";border-bottom:1px solid " + theme.border + ";display:flex;align-items:center;justify-content:space-between;user-select:none;flex-shrink:0;";
 
         const headerLeft = document.createElement("div");
-        headerLeft.innerHTML = `<div style="display:flex;align-items:center;gap:8px;"><span style="font-size:16px;filter:drop-shadow(0 0 8px ${theme.highlight});">💠</span><span style="background:linear-gradient(90deg,${theme.highlight},${theme.accent},${theme.highlight});-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:900;font-size:14px;letter-spacing:0.4px;">xvivide helper</span></div>`;
+        headerLeft.innerHTML = `<div style="display:flex;align-items:center;gap:8px;"><span style="font-size:16px;filter:drop-shadow(0 0 8px ${theme.highlight});">💠</span><span style="background:linear-gradient(90deg,${theme.highlight},${theme.accent},${theme.highlight});-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:900;font-size:14px;letter-spacing:0.4px;">xvivide helper</span><span style="font-size:9px;color:#8f94ab;font-weight:800;padding:2px 6px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);border-radius:6px;letter-spacing:0.3px;">v${this.meta.version || "?"}</span></div>`;
 
         const headerRight = document.createElement("div");
         headerRight.style.cssText = "display:flex;align-items:center;gap:6px;";
@@ -331,6 +339,7 @@ module.exports = class xvivideHelper {
         };
         tabs.appendChild(makeTab("red", "🔴 Красные"));
         tabs.appendChild(makeTab("white", "⚪ Белые"));
+        tabs.appendChild(makeTab("friends", "👥 Друзья"));
         this._tabsBar = tabs;
 
         const sortBar = document.createElement("div");
@@ -397,6 +406,7 @@ module.exports = class xvivideHelper {
     }
 
     _countForRoom(r) {
+        if (this._tab === "friends") return (r.friendsCount || 0);
         const onlyGirls = this._genderFilter.has("girl") && !this._genderFilter.has("boy");
         const onlyBoys  = this._genderFilter.has("boy")  && !this._genderFilter.has("girl");
         if (onlyGirls) return r.girlsCount;
@@ -407,6 +417,15 @@ module.exports = class xvivideHelper {
     _renderGenderBar() {
         if (!this._genderBar) return;
         this._genderBar.innerHTML = "";
+        if (this._tab === "friends") {
+            const base = this._rooms.filter(r => (r.friendsCount || 0) > 0);
+            const totalFriends = base.reduce((s, r) => s + (r.friendsCount || 0), 0);
+            const info = document.createElement("div");
+            info.style.cssText = "flex:1;padding:8px;border-radius:10px;background:rgba(0,176,244,0.10);border:1px solid rgba(0,176,244,0.35);color:#8be3ff;font-size:11px;font-weight:800;text-align:center;";
+            info.textContent = "👥 " + base.length + " комнат · " + totalFriends + " друзей в войсе";
+            this._genderBar.appendChild(info);
+            return;
+        }
         const base = this._rooms.filter(r => this._tab === "red" ? r.isRed : r.isWhite);
         const hasRoleFilter = this._excludedRoles.size > 0 || this._filterOther;
         let filtered = base;
@@ -427,7 +446,7 @@ module.exports = class xvivideHelper {
             return b;
         };
         this._genderBar.appendChild(makeBtn("girl", "👩 Девушка", "#eb459e", girlCount));
-        this._genderBar.appendChild(makeBtn("boy", "👨 Парень", "#3ba55d", boyCount));
+        this._genderBar.appendChild(makeBtn("boy", "👨 Парень", "#3b82f6", boyCount));
     }
 
     // ================= FILTER MODAL =================
@@ -534,6 +553,7 @@ module.exports = class xvivideHelper {
         footer.appendChild(toggleBtn); footer.appendChild(closeBtn);
         modal.appendChild(titleBar); modal.appendChild(list); modal.appendChild(footer);
         overlay.appendChild(modal);
+        modal.addEventListener("click", (e) => e.stopPropagation());
         overlay.addEventListener("click", (e) => { if (e.target === overlay) { overlay.remove(); this._filterModal = null; } });
         document.body.appendChild(overlay);
         this._filterModal = overlay;
@@ -640,6 +660,37 @@ module.exports = class xvivideHelper {
             if (this._refreshTimer) { clearInterval(this._refreshTimer); this._refreshTimer = setInterval(() => this._refreshRooms(), this._config.refreshInterval); }
         })));
 
+        // UPDATES
+        content.appendChild(section("🔄 Обновления"));
+        content.appendChild(row("Проверять обновления", makeToggle("checkUpdates", () => {
+            if (this._config.checkUpdates) {
+                this._lastUpdateCheck = 0;
+                this._updateNotified = false;
+                this._checkUpdate(true);
+            }
+        })));
+
+        const updateRow = document.createElement("div");
+        updateRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);";
+        const updateLabel = document.createElement("span");
+        updateLabel.textContent = "Проверить сейчас";
+        updateLabel.style.cssText = "font-weight:700;font-size:11px;";
+        const updateBtn2 = document.createElement("button");
+        updateBtn2.textContent = "🔄 Обновить";
+        updateBtn2.style.cssText = "padding:5px 10px;background:linear-gradient(180deg,#4fd67a,#2f9e55);color:#fff;border:none;border-radius:8px;font-size:11px;font-weight:800;cursor:pointer;";
+        updateBtn2.addEventListener("click", async () => {
+            updateBtn2.textContent = "⏳...";
+            updateBtn2.disabled = true;
+            this._lastUpdateCheck = 0;
+            this._updateNotified = false;
+            await this._checkUpdate(false);
+            updateBtn2.textContent = "🔄 Обновить";
+            updateBtn2.disabled = false;
+        });
+        updateRow.appendChild(updateLabel);
+        updateRow.appendChild(updateBtn2);
+        content.appendChild(updateRow);
+
         // DISPLAY
         content.appendChild(section("👁 Отображение"));
         content.appendChild(row("Чипы ролей", makeToggle("showRoleChips", () => this._renderRooms())));
@@ -686,6 +737,7 @@ module.exports = class xvivideHelper {
 
         modal.appendChild(titleBar); modal.appendChild(content); modal.appendChild(footer);
         overlay.appendChild(modal);
+        modal.addEventListener("click", (e) => e.stopPropagation());
         overlay.addEventListener("click", (e) => { if (e.target === overlay) { overlay.remove(); this._settingsModal = null; } });
         document.body.appendChild(overlay);
         this._settingsModal = overlay;
@@ -693,8 +745,172 @@ module.exports = class xvivideHelper {
 
     _remountPanel() {
         if (this._roomsBox) { this._roomsBox.remove(); this._roomsBox = null; }
+        this._updateBtn = null;
         this._mountRoomsBox();
         this._refreshRooms();
+    }
+
+    // ================= UPDATE CHECK =================
+    _showUpdatePrompt(latest, url) {
+        const theme = this._activeTheme();
+        const overlay = document.createElement("div");
+        overlay.style.cssText = "position:fixed;inset:0;background:rgba(5,6,10,0.75);backdrop-filter:blur(8px);z-index:10004;display:flex;align-items:center;justify-content:center;";
+
+        const modal = document.createElement("div");
+        modal.style.cssText = "width:420px;background:linear-gradient(160deg," + theme.bg1 + "fa 0%," + theme.bg2 + "fc 100%);color:" + theme.text + ";border:1px solid " + theme.border + ";border-radius:20px;box-shadow:0 26px 70px rgba(0,0,0,0.85),0 0 100px " + theme.glow + ";display:flex;flex-direction:column;font-family:'gg sans','Segoe UI',sans-serif;font-size:12px;overflow:hidden;";
+
+        const title = document.createElement("div");
+        title.innerHTML = `<span style="background:linear-gradient(90deg,${theme.highlight},${theme.accent});-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:900;font-size:15px;">🔄 Доступно обновление</span>`;
+        title.style.cssText = "padding:16px 18px;background:" + theme.headerGrad + ";border-bottom:1px solid " + theme.border + ";";
+
+        const body = document.createElement("div");
+        body.style.cssText = "padding:18px;display:flex;flex-direction:column;gap:12px;";
+
+        const text = document.createElement("div");
+        text.innerHTML = `Вышла новая версия <b style="color:${theme.highlight}">v${latest}</b>.<br>У тебя установлена <b>v${this.meta.version}</b>.<br><br>Обновить сейчас?`;
+        text.style.cssText = "font-size:12px;line-height:1.6;font-weight:600;";
+        body.appendChild(text);
+
+        const checkRow = document.createElement("label");
+        checkRow.style.cssText = "display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = false;
+        cb.style.cssText = "accent-color:" + theme.accent + ";width:15px;height:15px;cursor:pointer;";
+        const cbLabel = document.createElement("span");
+        cbLabel.textContent = "Не показывать снова";
+        cbLabel.style.cssText = "font-weight:700;font-size:11px;";
+        checkRow.appendChild(cb);
+        checkRow.appendChild(cbLabel);
+        body.appendChild(checkRow);
+
+        const footer = document.createElement("div");
+        footer.style.cssText = "display:flex;gap:9px;padding:14px 18px;background:rgba(8,9,14,0.55);border-top:1px solid " + theme.border + ";";
+
+        const laterBtn = document.createElement("button");
+        laterBtn.textContent = "Позже";
+        laterBtn.style.cssText = "flex:1;padding:9px;background:linear-gradient(180deg,#4e5470,#363b52);color:#fff;border:none;border-radius:10px;font-size:12px;font-weight:800;cursor:pointer;";
+        laterBtn.addEventListener("click", () => {
+            if (cb.checked) { this._config.skipUpdatePrompt = latest; this._saveConfig(); }
+            overlay.remove();
+        });
+
+        const updateBtn = document.createElement("button");
+        updateBtn.textContent = "🔄 Обновить";
+        updateBtn.style.cssText = "flex:1;padding:9px;background:linear-gradient(180deg,#4fd67a,#2f9e55);color:#fff;border:none;border-radius:10px;font-size:12px;font-weight:800;cursor:pointer;";
+        updateBtn.addEventListener("click", () => {
+            if (cb.checked) { this._config.skipUpdatePrompt = latest; this._saveConfig(); }
+            try { window.open(url, "_blank"); } catch (e) {}
+            overlay.remove();
+        });
+
+        footer.appendChild(laterBtn);
+        footer.appendChild(updateBtn);
+
+        modal.appendChild(title);
+        modal.appendChild(body);
+        modal.appendChild(footer);
+        overlay.appendChild(modal);
+        modal.addEventListener("click", (e) => e.stopPropagation());
+        overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.remove(); });
+        document.body.appendChild(overlay);
+    }
+
+    _openUpdateConfirm() {
+        if (!this._latestVersion) return;
+        const theme = this._activeTheme();
+        const overlay = document.createElement("div");
+        overlay.style.cssText = "position:fixed;inset:0;background:rgba(5,6,10,0.75);backdrop-filter:blur(8px);z-index:10004;display:flex;align-items:center;justify-content:center;";
+        const modal = document.createElement("div");
+        modal.style.cssText = "width:380px;background:linear-gradient(160deg," + theme.bg1 + "fa 0%," + theme.bg2 + "fc 100%);color:" + theme.text + ";border:1px solid " + theme.border + ";border-radius:20px;box-shadow:0 26px 70px rgba(0,0,0,0.85),0 0 100px " + theme.glow + ";display:flex;flex-direction:column;font-family:'gg sans','Segoe UI',sans-serif;font-size:12px;overflow:hidden;";
+        const t = document.createElement("div");
+        t.innerHTML = `<span style="font-weight:900;font-size:14px;">🔄 Обновление</span>`;
+        t.style.cssText = "padding:14px 18px;background:" + theme.headerGrad + ";border-bottom:1px solid " + theme.border + ";";
+        const b = document.createElement("div");
+        b.innerHTML = `Обновить до <b style="color:${theme.highlight}">v${this._latestVersion}</b>?`;
+        b.style.cssText = "padding:16px 18px;font-size:12px;font-weight:600;";
+        const f = document.createElement("div");
+        f.style.cssText = "display:flex;gap:9px;padding:12px 18px;background:rgba(8,9,14,0.55);border-top:1px solid " + theme.border + ";";
+        const no = document.createElement("button");
+        no.textContent = "Отмена";
+        no.style.cssText = "flex:1;padding:8px;background:linear-gradient(180deg,#4e5470,#363b52);color:#fff;border:none;border-radius:10px;font-size:12px;font-weight:800;cursor:pointer;";
+        no.addEventListener("click", () => overlay.remove());
+        const yes = document.createElement("button");
+        yes.textContent = "Обновить";
+        yes.style.cssText = "flex:1;padding:8px;background:linear-gradient(180deg,#4fd67a,#2f9e55);color:#fff;border:none;border-radius:10px;font-size:12px;font-weight:800;cursor:pointer;";
+        yes.addEventListener("click", () => { try { window.open(this._latestReleaseUrl, "_blank"); } catch (e) {} overlay.remove(); });
+        f.appendChild(no); f.appendChild(yes);
+        modal.appendChild(t); modal.appendChild(b); modal.appendChild(f);
+        overlay.appendChild(modal);
+        modal.addEventListener("click", (e) => e.stopPropagation());
+        overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.remove(); });
+        document.body.appendChild(overlay);
+    }
+
+    _ensureUpdateButton() {
+        if (!this._roomsBox || this._updateBtn) return;
+        const btns = this._roomsBox.querySelectorAll("button");
+        let ref = null;
+        for (const b of btns) {
+            if (b.textContent === "🛠") { ref = b.parentElement; break; }
+        }
+        if (!ref) return;
+        const btn = document.createElement("button");
+        btn.textContent = "🔄";
+        btn.style.cssText = "padding:4px 8px;background:linear-gradient(180deg,#4fd67a,#2f9e55);color:#fff;border:1px solid rgba(160,170,255,0.25);border-radius:8px;font-size:12px;font-weight:800;cursor:pointer;transition:all 0.15s;box-shadow:0 3px 8px rgba(0,0,0,0.4);line-height:1.2;";
+        btn.addEventListener("mouseenter", () => btn.style.filter = "brightness(1.15)");
+        btn.addEventListener("mouseleave", () => btn.style.filter = "brightness(1)");
+        btn.addEventListener("click", () => this._openUpdateConfirm());
+        ref.insertBefore(btn, ref.children[1]);
+        this._updateBtn = btn;
+    }
+
+    async _checkUpdate(silent) {
+        if (this._config.checkUpdates === false) return;
+        try {
+            const now = Date.now();
+            if (now - this._lastUpdateCheck < 6 * 60 * 60 * 1000) return;
+            this._lastUpdateCheck = now;
+
+            const res = await fetch("https://api.github.com/repos/popapp228/XvivideHelper_plugin/releases/latest", {
+                headers: { "Accept": "application/vnd.github+json" },
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            const latest = (data.tag_name || "").replace(/^v/i, "").trim();
+            const current = String(this.meta.version || "").replace(/^v/i, "").trim();
+            if (!latest || !current) return;
+
+            const cmp = (a, b) => {
+                const pa = a.split(".").map(n => parseInt(n, 10) || 0);
+                const pb = b.split(".").map(n => parseInt(n, 10) || 0);
+                const len = Math.max(pa.length, pb.length);
+                for (let i = 0; i < len; i++) {
+                    const x = pa[i] || 0, y = pb[i] || 0;
+                    if (x > y) return 1;
+                    if (x < y) return -1;
+                }
+                return 0;
+            };
+
+            if (cmp(latest, current) > 0) {
+                this._latestVersion = latest;
+                this._latestReleaseUrl = data.html_url || "https://github.com/popapp228/XvivideHelper_plugin/releases";
+
+                this._ensureUpdateButton();
+                if (this._config.skipUpdatePrompt !== latest) {
+                    if (!this._updateNotified) {
+                        this._updateNotified = true;
+                        this._showUpdatePrompt(latest, this._latestReleaseUrl);
+                    }
+                }
+                if (!silent) this._log("Update available: v" + latest + " (current v" + current + ")");
+            } else if (!silent) {
+                this._toast("У тебя уже последняя версия (v" + current + ")", "success");
+            }
+        } catch (e) {
+            if (!silent) this._log("update check failed: " + e.message);
+        }
     }
 
     // ================= ROOM LOGIC =================
@@ -760,6 +976,37 @@ module.exports = class xvivideHelper {
         return userId;
     }
 
+    // ==== FRIENDS ====
+    _getFriendIds() {
+        const out = new Set();
+        const RS = this._getStore("RelationshipStore");
+        if (RS) {
+            try {
+                if (typeof RS.getFriendIDs === "function") {
+                    const ids = RS.getFriendIDs();
+                    if (Array.isArray(ids)) for (const id of ids) out.add(id);
+                    else if (ids && typeof ids === "object") for (const id of Object.keys(ids)) out.add(id);
+                }
+            } catch (e) {}
+            try {
+                if (typeof RS.isFriend === "function") {
+                    const MemberStore = this._getStore("GuildMemberStore");
+                    const GuildStore = this._getStore("GuildStore");
+                    const guilds = GuildStore && GuildStore.getGuilds ? GuildStore.getGuilds() : {};
+                    for (const g of Object.values(guilds)) {
+                        const members = MemberStore && MemberStore.getMembers ? MemberStore.getMembers(g.id) : (g && g.members);
+                        if (!members) continue;
+                        for (const m of Object.values(members)) {
+                            const uid = m.user ? m.user.id : (m.userId || m.id);
+                            if (uid && RS.isFriend(uid)) out.add(uid);
+                        }
+                    }
+                }
+            } catch (e) {}
+        }
+        return out;
+    }
+
     _channelOccupants(guildId, channelId) {
         const MemberStore = this._getStore("GuildMemberStore");
         const VoiceStateStore = this._getStore("VoiceStateStore");
@@ -822,6 +1069,7 @@ module.exports = class xvivideHelper {
         const VoiceStateStore = this._getStore("VoiceStateStore");
         const VoiceActions = this._getByKeys("selectVoiceChannel");
         if (!GuildStore || !MemberStore || !VoiceActions) return [];
+        const friendIds = this._getFriendIds();
         let guildList = [];
         if (typeof GuildStore.getGuilds === "function") {
             const g = GuildStore.getGuilds();
@@ -893,6 +1141,9 @@ module.exports = class xvivideHelper {
                 const allRoleIds = m ? (Array.isArray(m.roles) ? m.roles : Object.keys(m.roles || {})) : [];
                 return { userId, name, roles, allRoleIds };
             });
+            const friendsInRoom = [];
+            for (const g of info.girls) if (friendIds.has(g.userId)) friendsInRoom.push(g);
+            for (const b of boysDetailed) if (friendIds.has(b.userId)) friendsInRoom.push(b);
             const roleIdsSet = new Set();
             for (const g of info.girls) for (const r of g.roles) roleIdsSet.add(r.id);
             for (const b of boysDetailed) for (const r of b.roles) roleIdsSet.add(r.id);
@@ -906,6 +1157,8 @@ module.exports = class xvivideHelper {
                 isRed: this._isRedChannel(info.channelId),
                 isWhite: this._isWhiteChannel(info.channelId),
                 roleIds: Array.from(roleIdsSet),
+                friends: friendsInRoom,
+                friendsCount: friendsInRoom.length,
             });
         }
         return rooms;
@@ -938,23 +1191,30 @@ module.exports = class xvivideHelper {
         return true;
     }
     _visibleRooms() {
-        if (this._genderFilter.size === 0) return [];
-        let list = this._rooms.filter(r => this._tab === "red" ? r.isRed : r.isWhite);
+        if (this._genderFilter.size === 0 && this._tab !== "friends") return [];
+        let list;
+        if (this._tab === "friends") {
+            list = this._rooms.filter(r => (r.friendsCount || 0) > 0);
+        } else {
+            list = this._rooms.filter(r => this._tab === "red" ? r.isRed : r.isWhite);
+        }
         const hasRoleFilter = this._excludedRoles.size > 0 || this._filterOther;
         const onlyGirls = this._genderFilter.has("girl") && !this._genderFilter.has("boy");
         const onlyBoys  = this._genderFilter.has("boy")  && !this._genderFilter.has("girl");
-        if (hasRoleFilter) {
+        if (hasRoleFilter && this._tab !== "friends") {
             list = list.filter(r => {
                 if (onlyGirls) return r.girls.some(g => this._personMatches(g));
                 if (onlyBoys) return r.boys.some(b => this._personMatches(b));
                 return r.girls.some(g => this._personMatches(g)) || r.boys.some(b => this._personMatches(b));
             });
         }
-        list = list.filter(r => {
-            if (!this._genderFilter.has("girl") && r.girlsCount > 0) return false;
-            if (!this._genderFilter.has("boy") && r.boysCount > 0) return false;
-            return true;
-        });
+        if (this._tab !== "friends") {
+            list = list.filter(r => {
+                if (!this._genderFilter.has("girl") && r.girlsCount > 0) return false;
+                if (!this._genderFilter.has("boy") && r.boysCount > 0) return false;
+                return true;
+            });
+        }
         const q = (this._searchQuery || "").trim().toLowerCase();
         if (q) {
             list = list.filter(r => {
@@ -974,9 +1234,11 @@ module.exports = class xvivideHelper {
 
         if (!visible.length) {
             const empty = document.createElement("div");
-            empty.textContent = this._genderFilter.size === 0
-                ? "Выбери «Девушка» или «Парень» внизу"
-                : (this._tab === "red" ? "Нет подходящих красных комнат" : "Нет подходящих белых комнат");
+            empty.textContent = this._tab === "friends"
+                ? (this._searchQuery ? "Друзей с таким ником не найдено" : "Твои друзья нигде не сидят в войсе")
+                : (this._genderFilter.size === 0
+                    ? "Выбери «Девушка» или «Парень» внизу"
+                    : (this._tab === "red" ? "Нет подходящих красных комнат" : "Нет подходящих белых комнат"));
             empty.style.cssText = "color:#8f94ab;text-align:center;padding:28px 0;font-weight:700;";
             this._roomsBody.appendChild(empty);
             return;
@@ -1039,6 +1301,14 @@ module.exports = class xvivideHelper {
             sub.textContent = names;
             sub.style.cssText = "font-size:11px;color:#8f94ab;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;";
             main.appendChild(sub);
+
+            if (r.friendsCount > 0) {
+                const friendsLine = document.createElement("div");
+                friendsLine.textContent = "💚 " + r.friends.map(f => f.name).join(", ");
+                friendsLine.style.cssText = "font-size:11px;color:#5fe0a8;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;";
+                main.appendChild(friendsLine);
+            }
+
             row.appendChild(main);
 
             const badges = document.createElement("div");
@@ -1050,15 +1320,16 @@ module.exports = class xvivideHelper {
                 return b;
             };
 
+            if (r.friendsCount > 0) badges.appendChild(makeBadge("👥" + r.friendsCount, "#14b8a6", true));
             if (cfg.showGenderBadges !== false) {
                 if (this._genderFilter.has("girl")) badges.appendChild(makeBadge("♀" + r.girlsCount, "#eb459e", true));
-                if (this._genderFilter.has("boy")) badges.appendChild(makeBadge("♂" + r.boysCount, "#3ba55d", true));
+                if (this._genderFilter.has("boy")) badges.appendChild(makeBadge("♂" + r.boysCount, "#3b82f6", true));
             }
             badges.appendChild(makeBadge("👥" + limitStr, "#5865f2"));
             if (r.full) badges.appendChild(makeBadge("ПОЛНО", "#ed4245"));
             row.appendChild(badges);
 
-            row.title = r.channelName + " | дев: " + r.girlsCount + " | парн: " + r.boysCount + " | всего: " + limitStr + (r.full ? " | ПОЛНА" : "") + " | " + names;
+            row.title = r.channelName + " | дев: " + r.girlsCount + " | парн: " + r.boysCount + " | всего: " + limitStr + (r.friendsCount ? " | друзей: " + r.friendsCount : "") + (r.full ? " | ПОЛНА" : "") + " | " + names;
 
             row.addEventListener("mouseenter", () => { row.style.background = "rgba(255,255,255,0.09)"; });
             row.addEventListener("mouseleave", () => { row.style.background = "rgba(255,255,255,0.03)"; });
@@ -1084,15 +1355,21 @@ module.exports = class xvivideHelper {
         this._observer.observe(document.body, { childList: true, subtree: true });
         this._refreshRooms();
         this._refreshTimer = setInterval(() => this._refreshRooms(), this._config.refreshInterval || 5000);
-        this._log("Plugin started (v30.6, always-open)");
+
+        this._checkUpdate(true);
+        this._updateCheckTimer = setInterval(() => this._checkUpdate(true), 6 * 60 * 60 * 1000);
+
+        this._log("Plugin started (v2.2, always-open)");
     }
 
     stop() {
         if (this._refreshTimer) { clearInterval(this._refreshTimer); this._refreshTimer = null; }
+        if (this._updateCheckTimer) { clearInterval(this._updateCheckTimer); this._updateCheckTimer = null; }
         if (this._roomsBox) { this._roomsBox.remove(); this._roomsBox = null; }
         if (this._filterModal) { this._filterModal.remove(); this._filterModal = null; }
         if (this._settingsModal) { this._settingsModal.remove(); this._settingsModal = null; }
         if (this._observer) { this._observer.disconnect(); this._observer = null; }
+        this._updateBtn = null;
         try {
             const Dispatcher = this._getByKeys("subscribe", "unsubscribe");
             if (Dispatcher && Dispatcher.unsubscribe && this._onSwitch) {
