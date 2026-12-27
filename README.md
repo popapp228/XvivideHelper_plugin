@@ -4,7 +4,7 @@
 
 ![version](https://img.shields.io/badge/version-2.2-blue)
 ![author](https://img.shields.io/badge/author-popapp228-purple)
-![platform](https://img.shields.io/badge/platform-BetterDiscord-5865f2)
+[![platform](https://img.shields.io/badge/platform-BetterDiscord-5865f2)](https://betterdiscord.app/)
 
 ---
 
